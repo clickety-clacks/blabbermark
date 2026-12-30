@@ -1,0 +1,273 @@
+#!/usr/bin/env node
+// blabbermark CLI: the agent's interface to the live document. Prints JSON.
+
+import fs from 'node:fs';
+import path from 'node:path';
+
+const HELP = `blabbermark — edit the live document a person is reading, by talking. Every change you make
+shows up in their browser as a markup edit (insertion / deletion / replacement) with a
+short letter code like AJ. The person accepts an edit by clicking it, or by telling
+you "accept AJ" (you run: blabbermark accept AJ). Nobody types in the page.
+
+All output is JSON. Exit status is 0 when "ok" is true, 1 otherwise.
+
+LINE NUMBERS AND OFFSETS everywhere refer to the PROPOSED text: the accepted text
+with every pending edit applied — exactly what \`blabbermark text\` prints. Lines
+are 1-based. Offsets (start/end) are 0-based character positions in that text.
+Accepting an edit never changes the proposed text, so numbers stay valid across
+accepts; your own edits can shift later lines, so re-read after editing.
+
+READ
+  blabbermark this
+      Everything the person might mean by "this", in ONE call: the lines in their
+      current viewport (with text), the text they have selected with the mouse (plus its
+      start/end offsets and lines), the pending edits in view with their codes,
+      highlights in view, and the section heading. "view" says whether the
+      reading is live: if fresh is false, the page is closed, hidden or silent and
+      the values are the last known ones — say so rather than guessing.
+  blabbermark text [--lines 120-160] [--raw]
+      The proposed markdown with line numbers ({n, text} per line). --raw gives
+      one "text" string instead. Markdown syntax (**, |, #, -) is part of the text.
+  blabbermark text --accepted
+      The accepted text only (pending edits not applied). Its line numbers do
+      NOT match the rest of the API.
+  blabbermark edits
+      Pending edits: code, kind, line/endLine, oldText (accepted) and newText.
+  blabbermark status
+      Document name, size, version, pending counts, connected views.
+
+CHANGE (each targeted change becomes ONE edit with ONE code)
+  blabbermark replace --find "old words" --with "new words"
+      Replace text. If it occurs more than once, add --occurrence N (1-based),
+      --near-line N, or --lines A-B to say which. Whitespace differences in
+      --find are tolerated. Use --with "" to delete.
+  blabbermark replace --lines 40-42 --with "replacement for those whole lines"
+  blabbermark replace --range 1200-1260 --with "..." [--version V]
+      Replace offsets, e.g. selection.start/selection.end from \`this\`.
+      Pass --version (from the same \`this\` output) to refuse if the text moved.
+  blabbermark delete --find "words to remove"   (also --lines / --range)
+  blabbermark insert --after-line 57 --text "- a new bullet"
+  blabbermark insert --before-line 12 --text "## New heading"
+      Inserts whole new line(s).
+  blabbermark rewrite revised.md        (or: ... | blabbermark rewrite -)
+      Replace the WHOLE document with a revised version. It is diffed against
+      the proposed text into separate word/phrase-level edits, each with its own
+      code. Pending edits you leave alone keep their codes; pending text you
+      restore to the accepted wording simply disappears.
+  blabbermark apply ops.json            (or -)
+      Several changes at once: {"ops":[{"find":"a","replace":"b"},
+      {"lines":"10-11","replace":"..."},{"insertAfterLine":20,"text":"..."}]}
+
+  Any --with/--text value may be "-" to read it from stdin, or use
+  --with-file PATH / --text-file PATH.
+
+  If you change pending text back to the accepted wording, that edit vanishes
+  (there is no separate reject).
+
+ACCEPT
+  blabbermark accept AJ               (several: accept AJ KL MN; case-insensitive)
+      Folds the edits into the accepted text. Unknown codes are reported in
+      "notFound" (e.g. a misheard code); the others are still accepted.
+
+SCROLL THE PAGE (only when asked or agreed — nothing ever scrolls it automatically)
+  blabbermark scroll AJ               (an edit by code)
+  blabbermark scroll --line 120
+  blabbermark scroll --find "Payment terms" [--occurrence N]
+  blabbermark scroll --highlight H2
+
+HIGHLIGHT (your own marks on the text; as many as you like)
+  blabbermark highlight add --find "exact words" [--occurrence N] [--note "why"]
+  blabbermark highlight add --lines 30-34
+  blabbermark highlight add --range 1200-1260
+  blabbermark highlight list
+  blabbermark highlight remove H3 [H4 ...]
+  blabbermark highlight clear
+
+LOAD
+  blabbermark load path/to/file.md [--name "Display name"]
+      Makes a COPY of the file the live document (replacing the current one and
+      its pending edits and highlights). The source file is never written to.
+
+OPTIONS
+  --url URL   Server (default $BLABBERMARK_URL or http://127.0.0.1:4395)
+`;
+
+const argv = process.argv.slice(2);
+const BASE = (() => {
+  const i = argv.indexOf('--url');
+  if (i >= 0) { const u = argv[i + 1]; argv.splice(i, 2); return u; }
+  return process.env.BLABBERMARK_URL || 'http://127.0.0.1:4395';
+})().replace(/\/+$/, '');
+
+function out(obj) {
+  process.stdout.write(JSON.stringify(obj, null, 2) + '\n');
+  process.exit(obj && obj.ok === false ? 1 : 0);
+}
+
+function fail(message, extra = {}) { out({ ok: false, error: message, ...extra }); }
+
+function parse(args) {
+  const flags = {};
+  const pos = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a.startsWith('--')) {
+      const key = a.slice(2);
+      const next = args[i + 1];
+      if (next === undefined || (next.startsWith('--') && next !== '-')) flags[key] = true;
+      else { flags[key] = next; i++; }
+    } else pos.push(a);
+  }
+  return { flags, pos };
+}
+
+let stdinCache = null;
+function readStdin() {
+  if (stdinCache === null) stdinCache = fs.readFileSync(0, 'utf8');
+  return stdinCache;
+}
+
+function textArg(flags, name) {
+  if (flags[`${name}-file`] !== undefined) return fs.readFileSync(String(flags[`${name}-file`]), 'utf8');
+  const v = flags[name];
+  if (v === undefined) return undefined;
+  if (v === true) return '';
+  if (v === '-') return readStdin();
+  return String(v);
+}
+
+function num(v, what) {
+  if (v === undefined || v === true) return undefined;
+  const n = Number(v);
+  if (!Number.isInteger(n)) fail(`${what} must be a whole number, got ${JSON.stringify(v)}`);
+  return n;
+}
+
+function target(flags) {
+  const t = {};
+  if (flags.find !== undefined) t.find = textArg(flags, 'find');
+  if (flags.lines !== undefined) t.lines = String(flags.lines);
+  if (flags.range !== undefined) {
+    const m = /^(\d+)\s*[-:,]\s*(\d+)$/.exec(String(flags.range));
+    if (!m) fail('--range must look like START-END (offsets), e.g. 1200-1260');
+    t.start = Number(m[1]);
+    t.end = Number(m[2]);
+  }
+  if (flags.occurrence !== undefined) t.occurrence = num(flags.occurrence, '--occurrence');
+  if (flags['near-line'] !== undefined) t.nearLine = num(flags['near-line'], '--near-line');
+  return t;
+}
+
+async function call(method, route, body) {
+  let res;
+  try {
+    res = await fetch(BASE + route, {
+      method,
+      headers: body ? { 'content-type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch (err) {
+    fail(`cannot reach the blabbermark server at ${BASE} (${err.cause?.code || err.message}). Is blabbermark.service running? (systemctl --user status blabbermark)`);
+  }
+  const text = await res.text();
+  try { return JSON.parse(text); } catch { fail(`unexpected response (${res.status}) from ${BASE}${route}`, { body: text.slice(0, 500) }); }
+}
+
+async function main() {
+  const [cmd, ...rest] = argv;
+  if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { process.stdout.write(HELP); process.exit(0); }
+  const { flags, pos } = parse(rest);
+  if (flags.help) { process.stdout.write(HELP); process.exit(0); }
+  switch (cmd) {
+    case 'this': return out(await call('GET', '/api/this'));
+    case 'status': return out(await call('GET', '/api/status'));
+    case 'edits': return out(await call('GET', '/api/edits'));
+    case 'text': {
+      const q = new URLSearchParams();
+      if (flags.accepted) q.set('which', 'accepted');
+      if (flags.lines) q.set('lines', String(flags.lines));
+      if (flags.raw) q.set('format', 'raw');
+      return out(await call('GET', '/api/text' + (q.size ? `?${q}` : '')));
+    }
+    case 'load': {
+      const file = pos[0];
+      if (!file) fail('usage: blabbermark load FILE.md [--name NAME]');
+      let markdown;
+      try { markdown = fs.readFileSync(file, 'utf8'); } catch (e) { fail(`cannot read ${file}: ${e.message}`); }
+      return out(await call('POST', '/api/load', { markdown, name: flags.name ? String(flags.name) : path.basename(file).replace(/\.(md|markdown|txt)$/i, ''), source: path.resolve(file) }));
+    }
+    case 'replace':
+    case 'delete': {
+      const t = target(flags);
+      if (t.find === undefined && t.lines === undefined && t.start === undefined) fail(`${cmd} needs --find TEXT, --lines A-B or --range START-END`);
+      const replace = cmd === 'delete' ? '' : textArg(flags, 'with') ?? textArg(flags, 'text');
+      if (replace === undefined) fail('replace needs --with TEXT (use --with "" to delete, or --with - for stdin)');
+      return out(await call('POST', '/api/edits', { ops: [{ ...t, replace }], version: num(flags.version, '--version') }));
+    }
+    case 'insert': {
+      const text = textArg(flags, 'text') ?? textArg(flags, 'with');
+      if (text === undefined) fail('insert needs --text TEXT');
+      const op = { text };
+      if (flags['after-line'] !== undefined) op.insertAfterLine = num(flags['after-line'], '--after-line');
+      else if (flags['before-line'] !== undefined) op.insertBeforeLine = num(flags['before-line'], '--before-line');
+      else fail('insert needs --after-line N or --before-line N');
+      return out(await call('POST', '/api/edits', { ops: [op], version: num(flags.version, '--version') }));
+    }
+    case 'rewrite': {
+      const src = pos[0];
+      if (!src) fail('usage: blabbermark rewrite FILE.md   (or - for stdin)');
+      const document = src === '-' ? readStdin() : fs.readFileSync(src, 'utf8');
+      return out(await call('POST', '/api/edits', { ops: [{ document }], version: num(flags.version, '--version') }));
+    }
+    case 'apply': {
+      const src = pos[0] ?? (flags.json !== undefined ? null : '-');
+      const raw = flags.json !== undefined ? String(flags.json) : src === '-' ? readStdin() : fs.readFileSync(src, 'utf8');
+      let body;
+      try { body = JSON.parse(raw); } catch { fail('apply needs JSON like {"ops":[{"find":"a","replace":"b"}]}'); }
+      if (Array.isArray(body)) body = { ops: body };
+      return out(await call('POST', '/api/edits', body));
+    }
+    case 'accept': {
+      const codes = pos.flatMap((c) => c.split(/[\s,]+/)).filter(Boolean);
+      if (flags.code) codes.push(String(flags.code));
+      if (!codes.length) fail('usage: blabbermark accept CODE [CODE ...]');
+      return out(await call('POST', '/api/accept', { codes }));
+    }
+    case 'scroll': {
+      const body = {};
+      if (pos[0]) body.code = pos[0];
+      if (flags.code) body.code = String(flags.code);
+      if (flags.line !== undefined) body.line = num(flags.line, '--line');
+      if (flags.find !== undefined) body.find = textArg(flags, 'find');
+      if (flags.text !== undefined) body.find = textArg(flags, 'text');
+      if (flags.occurrence !== undefined) body.occurrence = num(flags.occurrence, '--occurrence');
+      if (flags.highlight) body.highlight = String(flags.highlight);
+      if (!Object.keys(body).length) fail('usage: blabbermark scroll CODE | --line N | --find TEXT | --highlight H1');
+      return out(await call('POST', '/api/scroll', body));
+    }
+    case 'highlight':
+    case 'highlights': {
+      const sub = pos[0] || 'list';
+      if (sub === 'list') return out(await call('GET', '/api/highlights'));
+      if (sub === 'clear') return out(await call('DELETE', '/api/highlights'));
+      if (sub === 'remove' || sub === 'rm' || sub === 'delete') {
+        const ids = pos.slice(1);
+        if (!ids.length) fail('usage: blabbermark highlight remove H1 [H2 ...]');
+        const results = [];
+        for (const id of ids) results.push(await call('DELETE', `/api/highlights/${encodeURIComponent(id)}`));
+        return out({ ok: results.every((r) => r.ok), removed: results.filter((r) => r.ok).map((r) => r.removed), errors: results.filter((r) => !r.ok).map((r) => r.error) });
+      }
+      if (sub === 'add') {
+        const t = target(flags);
+        if (t.find === undefined && t.lines === undefined && t.start === undefined) fail('highlight add needs --find TEXT, --lines A-B or --range START-END');
+        if (flags.note) t.note = String(flags.note);
+        return out(await call('POST', '/api/highlights', t));
+      }
+      return fail(`unknown highlight subcommand ${sub}; use add, list, remove, clear`);
+    }
+    default:
+      fail(`unknown command ${JSON.stringify(cmd)}. Run blabbermark --help`);
+  }
+}
+
+main();

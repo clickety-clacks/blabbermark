@@ -1,0 +1,17 @@
+# Template systemd user unit. Install with:
+#   cp deploy/blabbermark.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now blabbermark
+# Assumes the repo is checked out at ~/src/blabbermark. systemd needs an absolute
+# path to node: replace /usr/bin/node with the output of `command -v node`.
+[Unit]
+Description=blabbermark: markdown document edited by talking to an agent
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/node %h/src/blabbermark/src/server.mjs --host 127.0.0.1 --port 4395 --data-dir %h/.local/share/blabbermark
+Restart=on-failure
+RestartSec=2
+UMask=0077
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,14 @@
+{
+  "name": "blabbermark",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A markdown document you edit by talking to an agent; agent changes appear as accept-able markup edits.",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "markdown-it": "14.1.0"
+  }
+}

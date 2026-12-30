@@ -1,0 +1,44 @@
+# blabbermark end-to-end journeys
+
+Real browsers (Playwright Chromium and WebKit) on the page (two open copies of
+it at the same address), with the `blabbermark` CLI and HTTP API acting as the
+agent. Every run starts a private server instance on a random port with a
+temporary data directory; it never touches the live service or its data.
+
+```sh
+e2e/run.sh                                        # synthetic 30 KB+ fixture journey
+BLABBERMARK_E2E_REAL_DOC=/path/to/doc.md e2e/run.sh       # also run the rewrite, codes, accept and
+                                                  # scroll-stability parts on that document
+                                                  # (private 0400 copy, counts only, no screenshots,
+                                                  # copy deleted afterwards)
+e2e/run.sh --live-smoke https://host/blabbermark/  # read-only: page loads, renders, stream connects;
+                                                  # /watch/ is gone
+```
+
+Exit status is 0 only when every check passes. Results are printed per check
+and per requirement, and written to `e2e/out/results.json` with screenshots
+of the synthetic document (`e2e/out/` is not committed).
+
+`run.sh` installs `playwright-core` 1.66.1 into `e2e/node_modules/`. Install
+its browsers once with `cd e2e && npx playwright-core install chromium webkit`.
+On Debian/Ubuntu hosts it also unpacks, without root, the few shared libraries
+WebKit may need into `~/.cache/blabbermark-e2e/` (see `setup-webkit-libs.sh`).
+Set `BLABBERMARK_E2E_LIBROOT=none` to use the system's libraries instead (for
+example after `npx playwright-core install-deps webkit`), or to a directory to
+use one you prepared. `BLABBERMARK_E2E_PORT` pins
+the instance port.
+
+What the journey covers, in the order a reader would meet it: rendered markdown;
+no sign-in; the old `/watch/` address being gone; no way to type; "this"
+before any page, against the real screen, with a mouse selection, and after
+the page closes; one kind of page: a second copy at the same address showing
+the same document, edits, codes and highlights live, accepting by click,
+receiving agent scrolls, and "this" reading whichever copy was used last
+(copies do not follow each other's scrolling); replacement,
+deletion and insertion marks with codes; accept from "this", by code, by click
+and by tap; codes staying with their edits; many highlights, list, remove,
+clear; the text being read staying put under large insertions and deletions
+far above, accepts above, a 40-edit burst, edits inside the view and a
+whole-document rewrite; agent scroll to an edit, a line and text, and no
+scrolling on its own; the rewrite of a 30 KB+ document splitting into one
+small edit per change; and phone, Vision Pro-like and small-pane layouts.

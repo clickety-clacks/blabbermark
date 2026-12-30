@@ -1,0 +1,9 @@
+{
+  "name": "blabbermark-e2e",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end user journeys for blabbermark (real browsers + the blabbermark CLI).",
+  "dependencies": {
+    "playwright-core": "1.66.1"
+  }
+}
