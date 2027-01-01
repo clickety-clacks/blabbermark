@@ -20,6 +20,8 @@ let es = null;
 let lastMessageAt = 0;
 let programmaticUntil = 0;
 let pendingCount = 0;
+let acceptSequence = 0;
+const acceptRequests = new Map();
 
 // ---------------------------------------------------------------- utilities
 
@@ -269,8 +271,28 @@ function restoreSelection(saved, steps) {
 
 // ------------------------------------------------------------- rendering
 
+// Use a surviving proposed-text character, never a deleted glyph or code badge.
+// Deletions use the next character at their boundary (or the last preceding one).
+function captureEditAnchor(id) {
+  const badge = [...docEl.querySelectorAll('.code[data-start]')].find((el) => el.dataset.e === id);
+  if (!badge || !flat.length) return null;
+  const loc = locate(Number(badge.dataset.start));
+  if (!loc || loc.piece.z || !loc.piece.len) return null;
+  const rect = charRect(loc.piece, loc.k);
+  if (rect.bottom <= viewTop() || rect.top >= viewBottom()) return null;
+  return { p: loc.piece.p + loc.k, y: rect.top - viewTop() };
+}
+
 function render(msg) {
-  const anchor = captureAnchor();
+  const request = acceptRequests.get(msg.acceptance?.requestId);
+  const ownAccept = request && request.editId === msg.acceptance.editId &&
+    request.expectedVersion === version && msg.fromVersion === version && msg.version === version + 1;
+  const anchor = (ownAccept && captureEditAnchor(request.editId)) || captureAnchor();
+  // Consume once, including when another update wins the race. HTTP response
+  // ordering does not matter: only the server's successful SSE carries this ID.
+  for (const [id, req] of acceptRequests) {
+    if (msg.version > req.expectedVersion) acceptRequests.delete(id);
+  }
   const sel = currentSelection();
   const freshDoc = loadedVersion !== null && msg.loadedVersion !== loadedVersion;
   const steps = msg.fromVersion === version ? msg.steps : null;
@@ -401,14 +423,20 @@ docEl.addEventListener('click', (ev) => {
     const s = window.getSelection();
     if (s && !s.isCollapsed && s.toString().trim()) return;
     if (!window.confirm('Are you sure? Accept this edit?')) return;
+    const requestId = String(++acceptSequence);
+    acceptRequests.set(requestId, { editId: id, expectedVersion });
     try {
       const response = await fetch(ROOT + 'client/accept', {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ cid, editId: id, acceptProtocol: 2, expectedVersion }),
+        body: JSON.stringify({ cid, editId: id, acceptProtocol: 2, expectedVersion, requestId }),
       });
       const result = await response.json();
-      if (!result.ok) window.alert(result.error || 'The edit is no longer pending.');
+      if (!result.ok) {
+        acceptRequests.delete(requestId);
+        window.alert(result.error || 'The edit is no longer pending.');
+      }
     } catch {
+      acceptRequests.delete(requestId);
       window.alert('Could not confirm acceptance. Check the document before trying again.');
     }
   }, 280);
