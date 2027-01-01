@@ -1,5 +1,6 @@
 // Native operator journey. Runs from either a checkout or an isolated source archive.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -27,7 +28,16 @@ try {
   // Instrument only the disposable candidate: a fetch attempt must fail locally
   // with a distinct diagnostic, so private-reference cases never contact a host.
   const checker = path.join(repo, 'scripts/check-a.mjs');
-  writeFileSync(checker, readFileSync(checker, 'utf8').replace(
+  // Replace the inventory only inside this disposable candidate. Never exercise
+  // the production inventory or infer its plaintext values.
+  const fixtureHost = 'fixturebeacon';
+  const fixtureDigest = createHash('sha256').update(fixtureHost).digest('hex');
+  const originalChecker = readFileSync(checker, 'utf8');
+  const syntheticChecker = originalChecker.replace(
+    /const privateHostDigests = new Set\(\[[\s\S]*?\]\);/,
+    `const privateHostDigests = new Set([${JSON.stringify(fixtureDigest)}]);`);
+  assert.notEqual(syntheticChecker, originalChecker, 'disposable inventory substitution must apply');
+  writeFileSync(checker, syntheticChecker.replace(
     '// Exact Git-source reference check.',
     'globalThis.fetch = async () => { throw Error("E2E_UNEXPECTED_FETCH"); };\n// Exact Git-source reference check.'));
   const commit = message => { git('add', '.'); git('commit', '--quiet', '-m', message); return git('rev-parse', 'HEAD'); };
@@ -51,6 +61,53 @@ try {
   assert.equal(first.receipt.verification.ok, true);
   assert.ok(first.receipt.verification.references.length > 0);
   console.log('PASS valid committed candidate and exact commit/tree receipt');
+
+  // Each shipped surface must reject whole tokens independently, including the
+  // actual CLI help rather than an unused source comment. Compounds remain valid.
+  const surfaces = ['README.md', 'skills/blabbermark/SKILL.md', 'bin/blabbermark',
+    'deploy/blabbermark-cli.sh', 'deploy/blabbermark.service'];
+  const appendExample = (surface, example) => {
+    const target = path.join(repo, surface);
+    const text = readFileSync(target, 'utf8');
+    writeFileSync(target, surface === 'bin/blabbermark'
+      ? text.replaceAll('process.stdout.write(HELP)', `process.stdout.write(HELP + ${JSON.stringify('\n' + example + '\n')})`)
+      : text + '\n' + example + '\n');
+  };
+  for (const surface of surfaces) {
+    git('reset', '--hard', good);
+    appendExample(surface, `pre${fixtureHost} ${fixtureHost}post ${fixtureHost}-worker worker_${fixtureHost} ${fixtureHost}9`);
+    const allowed = commit('Synthetic compound candidate');
+    assert.equal(reusable(check(allowed), allowed), true, 'substrings and compound tokens remain valid');
+    for (const example of [fixtureHost, fixtureHost.toUpperCase(), `(${fixtureHost}),`]) {
+      git('reset', '--hard', good);
+      appendExample(surface, example);
+      const rejected = commit('Synthetic whole-token candidate');
+      const result = check(rejected);
+      // Check redaction before any receipt can be used as assertion diagnostics.
+      assert.equal(JSON.stringify(result.receipt).toLowerCase().includes(fixtureHost), false,
+        'failure receipt must not expose the synthetic host');
+      assert.equal(result.status, 1);
+      assert.equal(result.receipt.ok, false);
+      assert.equal(result.receipt.commit, rejected);
+      assert.equal(result.receipt.tree, git('rev-parse', `${rejected}^{tree}`));
+      assert.ok(result.receipt.verification.errors.some(e => e.surface === surface &&
+        e.reference === '[redacted]' && e.reason === 'protected host inventory match'));
+      assert.equal(reusable(result, rejected), false);
+    }
+  }
+  // Overlapping URL and missing-link diagnostics must also redact the match.
+  git('reset', '--hard', good);
+  appendExample('README.md', `http://${fixtureHost}/guide\n[Fixture](public/${fixtureHost}.md)`);
+  const overlapping = commit('Synthetic overlapping diagnostics');
+  const overlap = check(overlapping);
+  assert.equal(JSON.stringify(overlap.receipt).toLowerCase().includes(fixtureHost), false,
+    'overlapping diagnostics must not expose the synthetic host');
+  assert.equal(overlap.status, 1);
+  assert.ok(overlap.receipt.verification.errors.some(e => e.reference === 'public/[redacted].md'));
+  assert.ok(overlap.receipt.verification.errors.some(e => e.reference === 'http://[redacted]/guide'));
+  assert.ok(!JSON.stringify(overlap.receipt).includes('E2E_UNEXPECTED_FETCH'));
+  console.log('PASS synthetic whole tokens on all covered surfaces, case/punctuation, compound acceptance and redacted diagnostics');
+  git('reset', '--hard', good);
 
   const readme = path.join(repo, 'README.md');
   const privateUrls = [
