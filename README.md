@@ -146,7 +146,11 @@ End-to-end journeys in real browsers, on a private instance of their own:
   other pages, agent acceptance by code, failures and unrelated updates use the
   normal viewport anchor.
 - **Click vs. select.** A click or tap asks “Are you sure?” after a
-  short delay. Confirm accepts that edit; cancel or dismiss leaves it pending.
+  short delay, in an accessible dialog rendered by the page with Accept and
+  Cancel buttons. Cancel, Escape or tapping outside the dialog leaves it pending.
+  Focus starts on Cancel, stays in the modal, and returns without scrolling when
+  it closes. This does not require the browser host to handle JavaScript native
+  confirmation panels. Failures appear in a dismissible page status message.
   If any document change reaches the server between the tap and acceptance,
   acceptance is refused: review the current edit and tap again. Nothing is accepted if the pointer moved more than 6 px, a
   double-click follows, or text is selected. The reader's selection is restored after

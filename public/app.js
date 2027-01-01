@@ -402,6 +402,62 @@ function scrollToTarget(msg) {
   setTimeout(() => report(false), 900);
 }
 
+// ------------------------------------------------------- page confirmation
+
+const acceptDialog = document.getElementById('accept-dialog');
+const acceptButton = document.getElementById('accept-confirm');
+const cancelButton = document.getElementById('accept-cancel');
+const feedback = document.getElementById('feedback');
+const feedbackMessage = document.getElementById('feedback-message');
+document.getElementById('feedback-dismiss').addEventListener('click', () => { feedback.hidden = true; });
+
+function showFeedback(message) {
+  feedback.hidden = false;
+  feedbackMessage.textContent = message;
+}
+
+function confirmEdit(id) {
+  if (acceptDialog.open) return Promise.resolve(false);
+  const previousFocus = document.activeElement;
+  const badge = [...docEl.querySelectorAll('.code')].find((el) => el.dataset.e === id);
+  document.getElementById('accept-description').textContent = badge ? `Accept edit ${badge.dataset.code}?` : 'Accept this edit?';
+  feedback.hidden = true;
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (accepted) => {
+      if (settled) return;
+      settled = true;
+      acceptButton.removeEventListener('click', onAccept);
+      cancelButton.removeEventListener('click', onCancel);
+      acceptDialog.removeEventListener('cancel', onDismiss);
+      acceptDialog.removeEventListener('close', onCancel);
+      acceptDialog.removeEventListener('click', onBackdrop);
+      const x = window.scrollX, y = window.scrollY;
+      if (acceptDialog.open) acceptDialog.close();
+      if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
+      window.scrollTo(x, y);
+      resolve(accepted);
+    };
+    const onAccept = () => finish(true);
+    const onCancel = () => finish(false);
+    const onDismiss = (ev) => { ev.preventDefault(); finish(false); };
+    const onBackdrop = (ev) => {
+      if (ev.target !== acceptDialog) return;
+      const r = acceptDialog.getBoundingClientRect();
+      if (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom) finish(false);
+    };
+    acceptButton.addEventListener('click', onAccept);
+    cancelButton.addEventListener('click', onCancel);
+    acceptDialog.addEventListener('cancel', onDismiss);
+    acceptDialog.addEventListener('close', onCancel);
+    acceptDialog.addEventListener('click', onBackdrop);
+    const x = window.scrollX, y = window.scrollY;
+    acceptDialog.showModal();
+    cancelButton.focus({ preventScroll: true });
+    window.scrollTo(x, y);
+  });
+}
+
 // ------------------------------------------------------- click to accept
 
 let down = null;
@@ -422,7 +478,7 @@ docEl.addEventListener('click', (ev) => {
     pending = null;
     const s = window.getSelection();
     if (s && !s.isCollapsed && s.toString().trim()) return;
-    if (!window.confirm('Are you sure? Accept this edit?')) return;
+    if (!await confirmEdit(id)) return;
     const requestId = String(++acceptSequence);
     acceptRequests.set(requestId, { editId: id, expectedVersion });
     try {
@@ -433,11 +489,11 @@ docEl.addEventListener('click', (ev) => {
       const result = await response.json();
       if (!result.ok) {
         acceptRequests.delete(requestId);
-        window.alert(result.error || 'The edit is no longer pending.');
+        showFeedback(result.error || 'The edit is no longer pending.');
       }
     } catch {
       acceptRequests.delete(requestId);
-      window.alert('Could not confirm acceptance. Check the document before trying again.');
+      showFeedback('Could not confirm acceptance. Check the document before trying again.');
     }
   }, 280);
 });
