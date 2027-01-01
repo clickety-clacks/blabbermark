@@ -28,25 +28,39 @@ const DESKTOP = { viewport: { width: 1100, height: 800 } };
 const SURF_PANE = { viewport: { width: 360, height: 420 } };
 const SURF_NARROW = { viewport: { width: 300, height: 520 } };
 
-// Register before the gesture: an unhandled native dialog is auto-dismissed.
-async function confirmMarkup(page, gesture, { accept = true, beforeAnswer = async () => {} } = {}) {
-  const answered = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { page.off('dialog', handle); reject(new Error('Markup confirmation did not appear')); }, 5000);
-    async function handle(dialog) {
-      clearTimeout(timer);
-      try {
-        if (dialog.type() !== 'confirm' || !/Are you sure\?/.test(dialog.message())) {
-          await dialog.dismiss();
-          throw new Error('Expected an Are you sure? confirmation');
-        }
-        await beforeAnswer();
-        if (accept) await dialog.accept(); else await dialog.dismiss();
-        resolve();
-      } catch (error) { await dialog.dismiss().catch(() => {}); reject(error); }
+// Exercise page controls, including in hosts with no native JS dialog handler.
+async function confirmMarkup(page, gesture, { accept = true, dismiss = 'cancel', beforeAnswer = async () => {} } = {}) {
+  await gesture();
+  const dialog = page.getByRole('dialog', { name: 'Are you sure?', exact: true });
+  await dialog.waitFor({ state: 'visible', timeout: 5000 });
+  await beforeAnswer();
+  if (accept) await dialog.getByRole('button', { name: 'Accept', exact: true }).click();
+  else if (dismiss === 'escape') await page.keyboard.press('Escape');
+  else if (dismiss === 'backdrop') await page.mouse.click(1, 1);
+  else await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+}
+
+// Locate the chosen proposed character by offset, never by a repeated snippet.
+async function proposedPosition(page, offset) {
+  return page.evaluate((offset) => {
+    const el = [...document.querySelectorAll('#doc span[data-p]')]
+      .filter((el) => el.dataset.z !== '1')
+      .find((el) => Number(el.dataset.p) <= offset && Number(el.dataset.p) + el.textContent.length > offset);
+    if (!el) return { found: false, offset };
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let index = offset - Number(el.dataset.p);
+    for (let node; (node = walker.nextNode());) {
+      if (index >= node.length) { index -= node.length; continue; }
+      const range = document.createRange();
+      range.setStart(node, index);
+      range.setEnd(node, index + 1);
+      const rect = range.getBoundingClientRect();
+      return { found: true, offset, char: node.data[index], top: rect.top,
+        inView: rect.top >= 0 && rect.bottom <= innerHeight };
     }
-    page.once('dialog', handle);
-  });
-  await Promise.all([answered, gesture()]);
+    return { found: false, offset };
+  }, offset);
 }
 
 // ---------------------------------------------------------- scroll stability
@@ -323,6 +337,32 @@ async function synthetic() {
     R.check(3, 'codes stay with their edit while others are added and accepted', kept && !s1[more[1]] && !s1[more[3]] && Object.keys(s1).every((c) => domCodes[c]), `kept ${Object.keys(s0).join(' ')}; added ${more.join(' ')}; accepted ${more[1]} ${more[3]}`);
     R.check(3, 'no two pending edits share a code', new Set(agent.edits().map((e) => e.code)).size === agent.edits().length);
 
+    // An edit changing while its confirmation is open must not accept stale intent.
+    {
+      const target = reader.locator(`#doc .ins[data-e="${domCodes[repCode]}"]`);
+      const before = JSON.stringify(agent.edits());
+      const acceptedBefore = agent.run(['text', '--accepted', '--raw']).text;
+      await confirmMarkup(reader, () => target.click(), {
+        beforeAnswer: async () => {
+          const change = agent.run(['highlight', 'add', '--find', 'REPLACED WORDING HERE']);
+          await waitVersion(reader, change.version);
+        },
+      });
+      await reader.locator('#feedback:not([hidden])').waitFor({ state: 'visible' });
+      const pending = JSON.stringify(agent.edits());
+      const accepted = agent.run(['text', '--accepted', '--raw']).text;
+      const v = agent.version();
+      R.check('confirm', 'stale page confirmation shows feedback and keeps the chosen edit pending',
+        agent.edits().some((x) => x.code === repCode) && pending === before && accepted === acceptedBefore &&
+        (await reader.locator('#feedback-message').textContent()).trim().length > 0);
+      await reader.getByRole('button', { name: 'Dismiss message' }).click();
+      R.check('confirm', 'dismissing stale feedback changes no edits, text or version',
+        !(await reader.locator('#feedback').isVisible()) && agent.version() === v &&
+        JSON.stringify(agent.edits()) === pending && agent.run(['text', '--accepted', '--raw']).text === accepted);
+      const cleared = agent.run(['highlight', 'clear']);
+      await waitVersion(reader, cleared.version);
+    }
+
     // 3: click accepts.
     await scrollToFraction(reader, 0.0);
     const clickCode = repCode;
@@ -529,7 +569,7 @@ async function layout(page) {
       tablesFit: tables.every((t) => t.right <= innerWidth + 1),
       docLeft: docR.left, docRight: docR.right,
       fontPx: parseFloat(getComputedStyle(document.querySelector('#doc p')).fontSize),
-      toolbars: document.querySelectorAll('header, nav, [role=toolbar], button').length,
+      toolbars: [...document.querySelectorAll('header, nav, [role=toolbar], button')].filter((el) => el.getClientRects().length).length,
     };
   });
 }
@@ -564,8 +604,9 @@ async function deviceChecks(inst, agent) {
         const id = await page.evaluate((c) => document.querySelector(`#doc .code[data-code="${c}"]`).dataset.e, e.code);
         await page.locator(`#doc [data-e="${id}"]`).first().scrollIntoViewIfNeeded();
         await sleep(150);
-        const editSnippet = await page.locator(`#doc .ins[data-e="${id}"]`).first().textContent().catch(() => '');
-        const editBefore = editSnippet ? await topOf(page, editSnippet.slice(0, 24)) : null;
+        const chosen = agent.edits().find((x) => x.code === e.code);
+        const offset = Math.min(chosen.start, agent.text().length - 1);
+        const editBefore = await proposedPosition(page, offset);
         const v0 = agent.version();
         const reading = await pickReading(page, 0.1);
         const b0 = await topOf(page, reading.snip);
@@ -577,12 +618,25 @@ async function deviceChecks(inst, agent) {
           agent.run(['text', '--accepted', '--raw']).text === accepted;
         await confirmMarkup(page, () => page.locator(`#doc [data-e="${id}"]`).first().tap(), {
           accept: false,
-          beforeAnswer: async () => R.check('confirm', 'phone: markup stays pending while confirmation is open', unchanged()),
+          beforeAnswer: async () => {
+            R.check('confirm', 'phone: markup stays pending while confirmation is open', unchanged());
+            R.check('confirm', 'phone: page confirmation identifies the selected code and focuses Cancel',
+              (await page.locator('#accept-description').textContent()).includes(e.code) &&
+              await page.locator('#accept-cancel').evaluate((el) => el === document.activeElement));
+          },
         });
         await sleep(350);
         const cancelledAnchor = await topOf(page, reading.snip);
         R.check('confirm', 'phone: cancel leaves every pending edit, accepted text and version unchanged', unchanged());
         R.check(4, 'phone: cancel keeps reading text at its screen position', cancelledAnchor.found && Math.abs(cancelledAnchor.top - b0.top) <= 2);
+        for (const dismiss of ['escape', 'backdrop']) {
+          await confirmMarkup(page, () => page.locator(`#doc [data-e="${id}"]`).first().tap(), {
+            accept: false, dismiss,
+            beforeAnswer: async () => R.check('confirm', `phone: ${dismiss} prompt leaves edit pending`, unchanged()),
+          });
+          await sleep(350);
+          R.check('confirm', `phone: ${dismiss} dismissal preserves every edit and version`, unchanged());
+        }
         await confirmMarkup(page, () => page.locator(`#doc [data-e="${id}"]`).first().tap());
         await page.waitForFunction((v) => window.__blabbermark.version > v, v0, { timeout: 5000 }).catch(() => {});
         await sleep(150);
@@ -594,11 +648,12 @@ async function deviceChecks(inst, agent) {
           remaining.length === pending.length - 1 &&
           JSON.stringify(remaining) === JSON.stringify(pending.filter((x) => x.code !== e.code)) &&
           agent.text() === proposed && agent.version() === v0 + 1);
-        const editAfter = editSnippet ? await topOf(page, editSnippet.slice(0, 24)) : null;
+        const editAfter = await proposedPosition(page, offset);
         R.check('confirm', 'phone: confirmed markup is gone and its edited text stays at its screen position',
           await page.locator(`#doc [data-e="${id}"]`).count() === 0 &&
-          editBefore?.found && editAfter?.found && editAfter.inView &&
-          Math.abs(editAfter.top - editBefore.top) <= 2);
+          editBefore.found && editBefore.inView && editAfter.found && editAfter.inView &&
+          editBefore.char === editAfter.char && Math.abs(editAfter.top - editBefore.top) <= 2,
+          JSON.stringify({ code: e.code, editBefore, editAfter }));
 
         // scroll stability on the phone for an insertion far above
         await stable(4, page, agent, 'phone: large insertion far above', async () => lastVersion(agent.run(['insert', '--after-line', '3', '--text', Array.from({ length: 30 }, (_, i) => `- phone bullet ${i}`).join('\n')])));
