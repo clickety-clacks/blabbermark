@@ -266,15 +266,23 @@ A receipt for a PR head does not cover a different merge commit. Rerun Check A
 on the final selected commit. Uncommitted files are not part of the receipt;
 keep the service checkout clean and match its commit/tree before proceeding.
 The JSON receipt is evidence to retain outside the source tree, not permission
-to deploy and not a cryptographic attestation from a separate service.
+to deploy and not a cryptographic attestation from a separate service. The
+exported candidate supplies its own checker, so review that checker alongside
+the candidate; no separate signer is required. Git archive applies any committed
+export attributes; the receipt tree identifies the source selection, while the
+checks run on the resulting exported bytes.
 
 Check A examines the shipped README, agent skill, CLI help, CLI wrapper and
 service template. It checks repository paths and Markdown local links/heading
-anchors, documented CLI command names/flags against the implementation, server
+anchors, documented CLI commands and their command-specific flags against the implementation, server
 flags used by the service template, and locked runtime dependencies. Real
 public URLs must resolve successfully at check time. Loopback defaults and
 example addresses are classified without contacting them; explicit angle
-bracket URL placeholders are supplied by the installer. Installation paths
+bracket host placeholders are supplied by the installer. A placeholder in a
+path never exempts a named host from classification. Internal single-label
+hosts, private/shared/link-local addresses, and private hostname suffixes are
+rejected before a request; redirects are classified before following them.
+Scheme-less private hostnames and personal absolute paths are rejected too. Installation paths
 under the user's home, system executable paths, document input files and
 synthetic output paths are examples/templates, not required local files.
 References containing private network topology, personal absolute paths or

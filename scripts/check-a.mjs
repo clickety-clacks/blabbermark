@@ -55,6 +55,32 @@ if (args[0] !== '--verify-export') {
   const server = read('src/server.mjs');
   const commands = new Set([...cli.matchAll(/case '([^']+)'/g)].map(m => m[1]).concat(['help']));
   const flags = new Set([...cli.matchAll(/flags(?:\.([a-z]+)|\['([^']+)'\])/g)].map(m => m[1] || m[2]).concat([...cli.matchAll(/textArg\(flags, '([^']+)'/g)].map(m => m[1]), ['url', 'help', 'with-file', 'text-file']));
+  const flagNames = source => new Set([
+    ...[...source.matchAll(/flags(?:\.([a-z]+)|\['([^']+)'\])/g)].map(m => m[1] || m[2]),
+    ...[...source.matchAll(/textArg\(flags, '([^']+)'/g)].flatMap(m => [m[1], `${m[1]}-file`]),
+  ]);
+  const targetFlags = flagNames(cli.slice(cli.indexOf('function target('), cli.indexOf('async function call(')));
+  const commandFlags = new Map();
+  const cases = [...cli.slice(cli.indexOf('switch (cmd)')).matchAll(/case '([^']+)':([\s\S]*?)(?=case '[^']+':|default:)/g)];
+  let aliases = [];
+  for (const m of cases) {
+    aliases.push(m[1]);
+    if (!m[2].trim()) continue;
+    const supported = flagNames(m[2]);
+    if (m[2].includes('target(flags)')) for (const f of targetFlags) supported.add(f);
+    supported.add('url'); supported.add('help');
+    for (const alias of aliases) commandFlags.set(alias, supported);
+    aliases = [];
+  }
+  const privateHost = raw => {
+    const host = raw.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+    if (host.includes(':')) return /^(?:f[cd]|fe[89ab])/.test(host) || host.startsWith('::ffff:') || host === '::';
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+      const [a, b] = host.split('.').map(Number);
+      return a === 10 || a === 127 || a === 0 || a === 169 && b === 254 || a === 192 && b === 168 || a === 172 && b >= 16 && b <= 31 || a === 100 && b >= 64 && b <= 127;
+    }
+    return !host.includes('.') || /\.(?:local|internal|lan|home\.arpa|ts\.net)$/.test(host);
+  };
   const serverFlags = new Set([...server.matchAll(/a === '(--[^']+)'/g)].map(m => m[1]));
   const exampleFlags = new Set(['bg', 'https', 'set-path', 'user', 'now', 'skill', 'file']); // Optional network/service/harness installation examples.
   const slug = text => text.toLowerCase().replace(/[^\w\-\s]/g, '').trim().replace(/\s/g, '-');
@@ -93,8 +119,10 @@ if (args[0] !== '--verify-export') {
       const command = m[1];
       if (!commands.has(command)) fail(surface, command, 'unknown CLI command');
       else report(surface, command, 'CLI command');
+      let supported = commandFlags.get(command) || new Set(['url', 'help']);
+      if (['highlight', 'highlights'].includes(command) && /^(?:list|clear|remove|rm|delete)\b/.test(m[2].trim())) supported = new Set(['url', 'help']);
       for (const f of m[2].matchAll(/--([a-z][a-z-]*)/g)) {
-        if (!flags.has(f[1])) fail(surface, `--${f[1]}`, 'unknown CLI flag');
+        if (!supported.has(f[1])) fail(surface, `--${f[1]}`, `flag is not implemented for ${command}`);
         else report(surface, `--${f[1]}`, 'CLI flag');
       }
       if (command === 'highlight' || command === 'highlights') {
@@ -104,18 +132,33 @@ if (args[0] !== '--verify-export') {
     }
     for (const m of text.matchAll(/https?:\/\/[^\s`'";)]+/g)) {
       const ref = m[0];
-      if (ref.includes('<') || ref.includes('${')) { report(surface, ref, 'user URL placeholder'); continue; }
+      const authority = ref.match(/^https?:\/\/([^/]+)/)?.[1] || '';
+      // Only wholly substituted hosts are examples. A path placeholder never
+      // exempts a named host from topology classification.
+      if (/^<[^<>]+>(?:\.<[^<>]+>)*(?:\.ts\.net)?(?::\d+)?$/.test(authority)) { report(surface, ref, 'user URL host placeholder'); continue; }
       try {
-        const url = new URL(ref);
+        let url = new URL(ref);
         if (['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) { report(surface, ref, 'default/example loopback (not contacted)'); continue; }
-        if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(url.hostname) || /\.(local|internal|ts\.net)$/.test(url.hostname)) { fail(surface, ref, 'private topology in customer reference'); continue; }
-        const response = await fetch(url, { signal: AbortSignal.timeout(15000), redirect: 'follow' });
-        await response.body?.cancel();
+        let response;
+        const visited = new Set();
+        while (true) {
+          if (privateHost(url.hostname)) throw Error('private topology in customer reference (not contacted)');
+          if (visited.has(url.href)) throw Error('redirect cycle');
+          visited.add(url.href);
+          response = await fetch(url, { signal: AbortSignal.timeout(15000), redirect: 'manual' });
+          await response.body?.cancel();
+          if (response.status >= 300 && response.status < 400 && response.headers.get('location')) {
+            url = new URL(response.headers.get('location'), url);
+          } else break;
+        }
         if (!response.ok) fail(surface, ref, `public URL returned ${response.status}`);
         else report(surface, ref, 'public URL resolved');
       } catch (e) { fail(surface, ref, `public URL unresolved: ${e.message}`); }
     }
-    for (const m of text.matchAll(/\b[a-z]{1,12}_[a-f0-9]{8}(?:-[a-f0-9-]+)?\b|\/(?:home|Users)\/[A-Za-z0-9_.-]+/g)) fail(surface, m[0], 'internal identifier or personal absolute path');
+    for (const m of text.matchAll(/\b[a-z0-9][a-z0-9.-]*\.(?:ts\.net|local|internal|lan|home\.arpa)\b/gi)) {
+      fail(surface, m[0], 'private hostname in customer reference');
+    }
+    for (const m of text.matchAll(/\b[a-z]{1,12}_[a-f0-9]{8}(?:-[a-f0-9-]+)?\b|\/(?:home|Users)\/[A-Za-z0-9_.-]+|\/root(?:\/[^\s`'";)]+)?/g)) fail(surface, m[0], 'internal identifier or personal absolute path');
   }
   // Relative source imports and page assets must also exist in the export.
   for (const directory of ['src', 'public']) for (const file of readdirSync(path.join(root, directory))) {
