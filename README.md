@@ -235,6 +235,65 @@ the service. The skill names no machine or address: it tells the agent to find
 where the service runs from its local environment guidance, so record the
 host and page address there. Reinstall the skill after it changes.
 
+## Pre-release source check
+
+Releases use a selected Git commit checked out as source; there is no package
+publication step. Before updating a service checkout, run Check A against the
+exact selected commit from a checkout containing the checker:
+
+```sh
+node scripts/check-a.mjs --commit HEAD > check-a-receipt.json
+```
+
+Use a full commit ID instead of `HEAD` when selecting an earlier candidate.
+The command exports that commit with `git archive` into a disposable blank
+directory, gives it an empty home/config/data environment, and runs the
+checker from those exported bytes. It prints JSON and exits nonzero on a
+missing reference or failed check. It never starts the service, reads document
+state, installs dependencies, restarts anything, or creates a release/tag.
+Node, Git and tar must be available on the checking machine.
+
+The receipt records the resolved `commit`, its Git `tree`, each classified
+reference, diagnostics and `ok`. Before using it, require exit status 0 and
+`ok:true`, and match both values to the exact candidate:
+
+```sh
+git rev-parse HEAD
+git rev-parse 'HEAD^{tree}'
+```
+
+A receipt for a PR head does not cover a different merge commit. Rerun Check A
+on the final selected commit. Uncommitted files are not part of the receipt;
+keep the service checkout clean and match its commit/tree before proceeding.
+The JSON receipt is evidence to retain outside the source tree, not permission
+to deploy and not a cryptographic attestation from a separate service. The
+exported candidate supplies its own checker, so review that checker alongside
+the candidate; no separate signer is required. Git archive applies any committed
+export attributes; the receipt tree identifies the source selection, while the
+checks run on the resulting exported bytes.
+
+Check A examines the shipped README, agent skill, CLI help, CLI wrapper and
+service template. It checks repository paths and Markdown local links/heading
+anchors, documented CLI commands and their command-specific flags against the implementation, server
+flags used by the service template, and locked runtime dependencies. Real
+public URLs must resolve successfully at check time. Loopback defaults and
+example addresses are classified without contacting them; explicit angle
+bracket host placeholders are supplied by the installer. A placeholder in a
+path never exempts a named host from classification. Internal single-label
+hosts, private/shared/link-local addresses, and private hostname suffixes are
+rejected before a request; redirects are classified before following them.
+Scheme-less private hostnames and personal absolute paths are rejected too. Installation paths
+under the user's home, system executable paths, document input files and
+synthetic output paths are examples/templates, not required local files.
+References containing private network topology, personal absolute paths or
+internal record identifiers fail. This is a mechanical reference check, not
+proof of command semantics, remote content correctness or deployment readiness.
+
+Continue to run `npm ci`, `npm test`, and the isolated synthetic browser fixture
+journeys in `e2e/run.sh` on the same candidate. Those checks remain separate
+release prerequisites; Check A does not replace them or add a publication flow.
+Use fixture data and a separate data directory, never production document state.
+
 ## Operating the service
 
 ```sh
