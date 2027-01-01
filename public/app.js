@@ -394,13 +394,23 @@ docEl.addEventListener('click', (ev) => {
   const sel = window.getSelection();
   if (sel && !sel.isCollapsed && sel.toString().trim()) return;
   const id = el.dataset.e;
+  const expectedVersion = version;
   clearTimeout(pending);
-  pending = setTimeout(() => {
+  pending = setTimeout(async () => {
     pending = null;
     const s = window.getSelection();
     if (s && !s.isCollapsed && s.toString().trim()) return;
-    for (const x of docEl.querySelectorAll(`[data-e="${id}"]`)) x.classList.add('accepting');
-    fetch(ROOT + 'client/accept', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cid, editId: id }) }).catch(() => {});
+    if (!window.confirm('Are you sure? Accept this edit?')) return;
+    try {
+      const response = await fetch(ROOT + 'client/accept', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ cid, editId: id, acceptProtocol: 2, expectedVersion }),
+      });
+      const result = await response.json();
+      if (!result.ok) window.alert(result.error || 'The edit is no longer pending.');
+    } catch {
+      window.alert('Could not confirm acceptance. Check the document before trying again.');
+    }
   }, 280);
 });
 docEl.addEventListener('dblclick', () => { clearTimeout(pending); pending = null; });

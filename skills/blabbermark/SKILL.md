@@ -1,6 +1,6 @@
 ---
 name: blabbermark
-description: Edit a markdown document with a person who is talking to you, using the blabbermark CLI or HTTP API. Your changes appear in their browser as markup edits with short letter codes that they accept by clicking or by telling you ("accept AJ"). Use when the person asks you to change, cut, add to or rewrite the blabbermark document, says "look at this" or "accept AJ" about it, wants to be taken to a place in it, wants text pointed out, or wants a markdown file opened in blabbermark.
+description: Edit a markdown document with a person who is talking to you, using the blabbermark CLI or HTTP API. Your changes appear in their browser as markup edits with short letter codes that they accept by clicking and confirming or by telling you ("accept AJ"). Use when the person asks you to change, cut, add to or rewrite the blabbermark document, says "look at this" or "accept AJ" about it, wants to be taken to a place in it, wants text pointed out, or wants a markdown file opened in blabbermark.
 ---
 
 # blabbermark
@@ -9,7 +9,7 @@ blabbermark shows one markdown document in a web page. The person reads it and
 talks to you; they never type into it. You change the document through the
 `blabbermark` CLI (or its HTTP API), and each change appears in their page as a
 markup edit (insertion, deletion or replacement) with a letter code such as
-`AJ`. They accept an edit by clicking it, or by telling you its code.
+`AJ`. They accept an edit by clicking it and confirming “Are you sure?”, or by telling you its code.
 
 ## Where it runs
 
