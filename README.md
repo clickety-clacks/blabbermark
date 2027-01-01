@@ -137,8 +137,20 @@ End-to-end journeys in real browsers, on a private instance of their own:
   same distance. The server sends the offset changes with each update so the
   position maps exactly, and reconnects send the client's last version. The
   page does not rely on browser scroll anchoring (`overflow-anchor: none`).
+  A successful explicit browser confirmation instead keeps that edit's first
+  rendered proposed character at its current vertical position. For a deletion,
+  it uses the surviving character at the deletion boundary, or the preceding
+  character at the end of the document. If that character is offscreen or no
+  text survives, normal viewport anchoring applies. Scroll limits still apply.
+  This override is correlated to the confirming page's successful SSE update;
+  other pages, agent acceptance by code, failures and unrelated updates use the
+  normal viewport anchor.
 - **Click vs. select.** A click or tap asks “Are you sure?” after a
-  short delay. Confirm accepts that edit; cancel or dismiss leaves it pending.
+  short delay, in an accessible dialog rendered by the page with Accept and
+  Cancel buttons. Cancel, Escape or tapping outside the dialog leaves it pending.
+  Focus starts on Cancel, stays in the modal, and returns without scrolling when
+  it closes. This does not require the browser host to handle JavaScript native
+  confirmation panels. Failures appear in a dismissible page status message.
   If any document change reaches the server between the tap and acceptance,
   acceptance is refused: review the current edit and tap again. Nothing is accepted if the pointer moved more than 6 px, a
   double-click follows, or text is selected. The reader's selection is restored after
@@ -170,8 +182,10 @@ HTTP 400 or 404.
 
 The page itself uses `GET /events`, `POST /client/report` (viewport and
 selection) and `POST /client/accept`. Browser acceptance requires
-`{cid, editId, acceptProtocol:2, expectedVersion}`; the version is captured at
-the tap. A stale version returns HTTP 409 without accepting anything. Older
+`{cid, editId, acceptProtocol:2, expectedVersion, requestId}`; the version is captured at
+the tap. The optional browser `requestId` is echoed only in the confirming
+page’s successful SSE document event as `acceptance:{requestId,editId}` for
+scroll correlation; it does not change persisted state. A stale version returns HTTP 409 without accepting anything. Older
 open pages that send only an edit ID receive HTTP 426 without accepting
 anything; they must be manually reloaded to get the confirmation prompt.
 Those old pages do not display the refusal and may briefly style the edit as

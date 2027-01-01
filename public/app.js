@@ -20,6 +20,8 @@ let es = null;
 let lastMessageAt = 0;
 let programmaticUntil = 0;
 let pendingCount = 0;
+let acceptSequence = 0;
+const acceptRequests = new Map();
 
 // ---------------------------------------------------------------- utilities
 
@@ -269,8 +271,28 @@ function restoreSelection(saved, steps) {
 
 // ------------------------------------------------------------- rendering
 
+// Use a surviving proposed-text character, never a deleted glyph or code badge.
+// Deletions use the next character at their boundary (or the last preceding one).
+function captureEditAnchor(id) {
+  const badge = [...docEl.querySelectorAll('.code[data-start]')].find((el) => el.dataset.e === id);
+  if (!badge || !flat.length) return null;
+  const loc = locate(Number(badge.dataset.start));
+  if (!loc || loc.piece.z || !loc.piece.len) return null;
+  const rect = charRect(loc.piece, loc.k);
+  if (rect.bottom <= viewTop() || rect.top >= viewBottom()) return null;
+  return { p: loc.piece.p + loc.k, y: rect.top - viewTop() };
+}
+
 function render(msg) {
-  const anchor = captureAnchor();
+  const request = acceptRequests.get(msg.acceptance?.requestId);
+  const ownAccept = request && request.editId === msg.acceptance.editId &&
+    request.expectedVersion === version && msg.fromVersion === version && msg.version === version + 1;
+  const anchor = (ownAccept && captureEditAnchor(request.editId)) || captureAnchor();
+  // Consume once, including when another update wins the race. HTTP response
+  // ordering does not matter: only the server's successful SSE carries this ID.
+  for (const [id, req] of acceptRequests) {
+    if (msg.version > req.expectedVersion) acceptRequests.delete(id);
+  }
   const sel = currentSelection();
   const freshDoc = loadedVersion !== null && msg.loadedVersion !== loadedVersion;
   const steps = msg.fromVersion === version ? msg.steps : null;
@@ -380,6 +402,62 @@ function scrollToTarget(msg) {
   setTimeout(() => report(false), 900);
 }
 
+// ------------------------------------------------------- page confirmation
+
+const acceptDialog = document.getElementById('accept-dialog');
+const acceptButton = document.getElementById('accept-confirm');
+const cancelButton = document.getElementById('accept-cancel');
+const feedback = document.getElementById('feedback');
+const feedbackMessage = document.getElementById('feedback-message');
+document.getElementById('feedback-dismiss').addEventListener('click', () => { feedback.hidden = true; });
+
+function showFeedback(message) {
+  feedback.hidden = false;
+  feedbackMessage.textContent = message;
+}
+
+function confirmEdit(id) {
+  if (acceptDialog.open) return Promise.resolve(false);
+  const previousFocus = document.activeElement;
+  const badge = [...docEl.querySelectorAll('.code')].find((el) => el.dataset.e === id);
+  document.getElementById('accept-description').textContent = badge ? `Accept edit ${badge.dataset.code}?` : 'Accept this edit?';
+  feedback.hidden = true;
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (accepted) => {
+      if (settled) return;
+      settled = true;
+      acceptButton.removeEventListener('click', onAccept);
+      cancelButton.removeEventListener('click', onCancel);
+      acceptDialog.removeEventListener('cancel', onDismiss);
+      acceptDialog.removeEventListener('close', onCancel);
+      acceptDialog.removeEventListener('click', onBackdrop);
+      const x = window.scrollX, y = window.scrollY;
+      if (acceptDialog.open) acceptDialog.close();
+      if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
+      window.scrollTo(x, y);
+      resolve(accepted);
+    };
+    const onAccept = () => finish(true);
+    const onCancel = () => finish(false);
+    const onDismiss = (ev) => { ev.preventDefault(); finish(false); };
+    const onBackdrop = (ev) => {
+      if (ev.target !== acceptDialog) return;
+      const r = acceptDialog.getBoundingClientRect();
+      if (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom) finish(false);
+    };
+    acceptButton.addEventListener('click', onAccept);
+    cancelButton.addEventListener('click', onCancel);
+    acceptDialog.addEventListener('cancel', onDismiss);
+    acceptDialog.addEventListener('close', onCancel);
+    acceptDialog.addEventListener('click', onBackdrop);
+    const x = window.scrollX, y = window.scrollY;
+    acceptDialog.showModal();
+    cancelButton.focus({ preventScroll: true });
+    window.scrollTo(x, y);
+  });
+}
+
 // ------------------------------------------------------- click to accept
 
 let down = null;
@@ -400,16 +478,22 @@ docEl.addEventListener('click', (ev) => {
     pending = null;
     const s = window.getSelection();
     if (s && !s.isCollapsed && s.toString().trim()) return;
-    if (!window.confirm('Are you sure? Accept this edit?')) return;
+    if (!await confirmEdit(id)) return;
+    const requestId = String(++acceptSequence);
+    acceptRequests.set(requestId, { editId: id, expectedVersion });
     try {
       const response = await fetch(ROOT + 'client/accept', {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ cid, editId: id, acceptProtocol: 2, expectedVersion }),
+        body: JSON.stringify({ cid, editId: id, acceptProtocol: 2, expectedVersion, requestId }),
       });
       const result = await response.json();
-      if (!result.ok) window.alert(result.error || 'The edit is no longer pending.');
+      if (!result.ok) {
+        acceptRequests.delete(requestId);
+        showFeedback(result.error || 'The edit is no longer pending.');
+      }
     } catch {
-      window.alert('Could not confirm acceptance. Check the document before trying again.');
+      acceptRequests.delete(requestId);
+      showFeedback('Could not confirm acceptance. Check the document before trying again.');
     }
   }, 280);
 });

@@ -92,14 +92,16 @@ export function startServer(opts) {
     };
   };
 
-  const broadcastDoc = () => {
+  const broadcastDoc = (acceptance = null) => {
     for (const c of clients.values()) {
-      send(c, 'doc', docPayload(c.version));
+      send(c, 'doc', { ...docPayload(c.version),
+        ...(acceptance?.cid === c.cid ? { acceptance: { requestId: acceptance.requestId, editId: acceptance.editId } } : {}),
+      });
       c.version = doc.version;
     }
   };
 
-  const changed = () => { save(); broadcastDoc(); };
+  const changed = (acceptance = null) => { save(); broadcastDoc(acceptance); };
 
   const activeView = () => {
     const list = [...clients.values()].filter((c) => c.report);
@@ -399,7 +401,7 @@ export function startServer(opts) {
       }
       const c = clients.get(body.cid);
       const code = doc.acceptById(String(body.editId));
-      if (code) { if (c) c.lastActivity = Date.now(); changed(); }
+      if (code) { if (c) c.lastActivity = Date.now(); changed({ cid: body.cid, requestId: body.requestId, editId: String(body.editId) }); }
       return json(res, 200, { ok: !!code, accepted: code, ...(!code ? { error: 'The edit is no longer pending.' } : {}) });
     }
     return json(res, 404, { ok: false });

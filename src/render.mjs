@@ -262,6 +262,7 @@ export function renderDocument(doc) {
   const srcLineStarts = lineStartsOf(src);
 
   const editById = new Map(doc.edits.map((e) => [e.id, e]));
+  const editStartById = new Map(doc.spans.map((s) => [s.edit.id, s.ps]));
   const linkSentinels = [];
   const st = {
     cursor: 0,
@@ -288,7 +289,7 @@ export function renderDocument(doc) {
   };
   const badgeHtml = (id) => {
     const e = editById.get(id);
-    return e ? `<span class="code" data-e="${e.id}" data-code="${e.code}"></span>` : '';
+    return e ? `<span class="code" data-e="${e.id}" data-code="${e.code}" data-start="${editStartById.get(e.id)}"></span>` : '';
   };
   const flushBadges = (out) => {
     for (const id of st.pendingBadges) out.push(badgeHtml(id));

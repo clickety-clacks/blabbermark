@@ -141,6 +141,10 @@ export async function openPage(engine, url, ctxOpts = {}, beforeGoto = null) {
   page.__errors = [];
   page.on('pageerror', (e) => page.__errors.push(String(e)));
   page.on('console', (m) => { if (m.type() === 'error') page.__errors.push(m.text()); });
+  await page.addInitScript(() => {
+    window.confirm = () => { throw new Error('Unexpected native confirmation'); };
+    window.alert = () => { throw new Error('Unexpected native alert'); };
+  });
   await page.addInitScript(INSTRUMENT);
   await page.goto(url);
   await page.waitForFunction(() => window.__blabbermark && window.__blabbermark.version !== null && document.querySelector('#doc span[data-p]'), null, { timeout: 15000 });

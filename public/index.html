@@ -11,6 +11,18 @@
 <body>
 <main id="doc" aria-live="off"></main>
 <div id="status" aria-hidden="true"><span class="dot"></span><span class="label"></span></div>
+<dialog id="accept-dialog" aria-labelledby="accept-title" aria-describedby="accept-description">
+  <h2 id="accept-title">Are you sure?</h2>
+  <p id="accept-description">Accept this edit?</p>
+  <div class="actions">
+    <button type="button" id="accept-cancel" autofocus>Cancel</button>
+    <button type="button" id="accept-confirm">Accept</button>
+  </div>
+</dialog>
+<div id="feedback" hidden>
+  <span id="feedback-message" role="status" aria-live="polite"></span>
+  <button type="button" id="feedback-dismiss" aria-label="Dismiss message">Dismiss</button>
+</div>
 <script type="module" src="app.js"></script>
 </body>
 </html>

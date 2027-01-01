@@ -86,3 +86,27 @@ body {
   body { font-size: 17px; }
   #doc { padding-left: 1rem; padding-right: 1rem; }
 }
+
+/* Page-rendered controls also work in hosts without JavaScript UI delegates. */
+#accept-dialog {
+  position: fixed; inset: 0; margin: auto; box-sizing: border-box;
+  width: min(28rem, calc(100% - 2rem)); max-height: calc(100% - 2rem);
+  overflow: auto; padding: 1.25rem; border: 1px solid #888; border-radius: 12px;
+  background: #fbfbf9; color: #1d1d1f; font: inherit;
+}
+#accept-dialog::backdrop { background: rgba(0,0,0,.45); }
+#accept-dialog h2 { margin: 0; font-size: 1.3em; }
+#accept-dialog .actions { display: flex; justify-content: flex-end; gap: .75rem; }
+#accept-dialog button, #feedback button {
+  min-height: 44px; padding: .5rem 1rem; font: inherit; cursor: pointer;
+  color: inherit; background: transparent; border: 1px solid #888; border-radius: 6px;
+}
+#accept-dialog button:focus-visible, #feedback button:focus-visible { outline: 3px solid #3875cf; outline-offset: 2px; }
+#feedback:not([hidden]) {
+  position: fixed; bottom: max(2.5rem, env(safe-area-inset-bottom)); left: 1rem; right: 1rem;
+  max-width: 40rem; margin: auto; padding: .75rem; display: flex; align-items: center; gap: .75rem;
+  background: #fbfbf9; color: #1d1d1f; border: 1px solid #888; border-radius: 8px;
+}
+@media (prefers-color-scheme: dark) {
+  #accept-dialog, #feedback:not([hidden]) { background: #17181a; color: #e6e6e3; }
+}
