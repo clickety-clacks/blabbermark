@@ -63,3 +63,9 @@ in these fixture candidates use loopback addresses to avoid network dependence.
 The browser fixture journey above remains a separate release prerequisite.
 The native journey removes its temporary repository even on failure. Run both
 journeys on the isolated release runner; this coverage adds no release action.
+
+The negative candidate also documents a valid flag on the wrong command,
+synthetic private named/single-label hosts, a named private host with a path
+placeholder, shared/link-local/ULA addresses, a bare private hostname and a
+personal root path. A fetch trap in the disposable candidate makes any network
+attempt distinguishable; URL assertions require pre-request refusal diagnostics.

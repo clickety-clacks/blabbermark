@@ -24,6 +24,12 @@ try {
     const target = path.join(repo, file);
     writeFileSync(target, readFileSync(target, 'utf8').replace(/https?:\/\/[^\s`'";)]+/g, 'http://127.0.0.1:4395'));
   }
+  // Instrument only the disposable candidate: a fetch attempt must fail locally
+  // with a distinct diagnostic, so private-reference cases never contact a host.
+  const checker = path.join(repo, 'scripts/check-a.mjs');
+  writeFileSync(checker, readFileSync(checker, 'utf8').replace(
+    '// Exact Git-source reference check.',
+    'globalThis.fetch = async () => { throw Error("E2E_UNEXPECTED_FETCH"); };\n// Exact Git-source reference check.'));
   const commit = message => { git('add', '.'); git('commit', '--quiet', '-m', message); return git('rev-parse', 'HEAD'); };
   const good = commit('Synthetic valid candidate');
   const goodTree = git('rev-parse', `${good}^{tree}`);
@@ -47,7 +53,21 @@ try {
   console.log('PASS valid committed candidate and exact commit/tree receipt');
 
   const readme = path.join(repo, 'README.md');
-  writeFileSync(readme, readFileSync(readme, 'utf8') + '\n[Broken fixture](public/absent-e2e-fixture.md)\n');
+  const privateUrls = [
+    'http://fixture-host/guide',
+    'http://fixture-node.internal/guide',
+    'http://fixture-node.ts.net/<document>',
+    'http://100.64.0.1/guide',
+    'http://169.254.1.1/guide',
+    'http://[fd00::1]/guide',
+  ];
+  writeFileSync(readme, readFileSync(readme, 'utf8') + [
+    '', '[Broken fixture](public/absent-e2e-fixture.md)',
+    '`blabbermark status --raw`', // --raw is valid for text, not status.
+    ...privateUrls,
+    'fixture-bare.internal',
+    '/root/e2e-fixture.md', '',
+  ].join('\n'));
   const broken = commit('Synthetic broken candidate reference');
   const failed = check(broken);
   assert.equal(failed.status, 1);
@@ -55,8 +75,17 @@ try {
   assert.equal(failed.receipt.commit, broken);
   assert.equal(failed.receipt.tree, git('rev-parse', `${broken}^{tree}`));
   assert.ok(failed.receipt.verification.errors.some(e => e.reference === 'public/absent-e2e-fixture.md'));
+  const errors = failed.receipt.verification.errors;
+  assert.ok(errors.some(e => e.reference === '--raw' && e.reason.includes('status')));
+  for (const url of privateUrls) {
+    assert.ok(errors.some(e => e.reference === url && e.reason.includes('not contacted')),
+      `private URL must be refused before fetch: ${url}`);
+  }
+  assert.ok(errors.some(e => e.reference === 'fixture-bare.internal' && e.reason.includes('private hostname')));
+  assert.ok(errors.some(e => e.reference === '/root/e2e-fixture.md' && e.reason.includes('personal absolute path')));
+  assert.ok(!JSON.stringify(failed.receipt).includes('E2E_UNEXPECTED_FETCH'), 'no fetch attempt for private references');
   assert.equal(reusable(failed, broken), false);
-  console.log('PASS broken committed reference fails with candidate-bound diagnostics');
+  console.log('PASS broken references, wrong-command flag and private topology fail with candidate-bound diagnostics before network access');
 
   // HEAD now differs and the worktree differs again. Selection must use the
   // committed candidate's verifier and references, not either current state.
