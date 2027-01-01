@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Exact Git-source reference check. No service or document-state access.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -56,6 +56,7 @@ if (args[0] !== '--verify-export') {
   const commands = new Set([...cli.matchAll(/case '([^']+)'/g)].map(m => m[1]).concat(['help']));
   const flags = new Set([...cli.matchAll(/flags(?:\.([a-z]+)|\['([^']+)'\])/g)].map(m => m[1] || m[2]).concat([...cli.matchAll(/textArg\(flags, '([^']+)'/g)].map(m => m[1]), ['url', 'help', 'with-file', 'text-file']));
   const serverFlags = new Set([...server.matchAll(/a === '(--[^']+)'/g)].map(m => m[1]));
+  const exampleFlags = new Set(['bg', 'https', 'set-path', 'user', 'now', 'skill', 'file']); // Optional network/service/harness installation examples.
   const slug = text => text.toLowerCase().replace(/[^\w\-\s]/g, '').trim().replace(/\s/g, '-');
   const help = spawnSync(process.execPath, ['bin/blabbermark', '--help'], { cwd: root, encoding: 'utf8' });
   for (const surface of surfaces) {
@@ -69,6 +70,12 @@ if (args[0] !== '--verify-export') {
       if (!resolved.startsWith(root + path.sep) || !existsSync(resolved)) fail(surface, target, 'missing local link');
       else if (fragment && ![...readFileSync(resolved, 'utf8').matchAll(/^#+\s+(.+)$/gm)].some(h => slug(h[1]) === fragment)) fail(surface, target, 'missing heading anchor');
       else report(surface, target, 'local link');
+    }
+    for (const m of text.matchAll(/--([a-z][a-z-]*)/g)) {
+      const flag = m[1];
+      if (flags.has(flag) || serverFlags.has(`--${flag}`) || flag === 'commit') report(surface, m[0], 'implemented product flag');
+      else if (exampleFlags.has(flag)) report(surface, m[0], 'external installation example flag (not a product dependency)');
+      else fail(surface, m[0], 'unresolved documented flag');
     }
     // Repository paths remain paths even inside shell examples or prose code spans.
     for (const m of text.matchAll(/(?<![\w/-])(?:src|public|bin|deploy|skills|scripts|test|e2e)\/[\w./-]+/g)) {
@@ -109,6 +116,18 @@ if (args[0] !== '--verify-export') {
       } catch (e) { fail(surface, ref, `public URL unresolved: ${e.message}`); }
     }
     for (const m of text.matchAll(/\b[a-z]{1,12}_[a-f0-9]{8}(?:-[a-f0-9-]+)?\b|\/(?:home|Users)\/[A-Za-z0-9_.-]+/g)) fail(surface, m[0], 'internal identifier or personal absolute path');
+  }
+  // Relative source imports and page assets must also exist in the export.
+  for (const directory of ['src', 'public']) for (const file of readdirSync(path.join(root, directory))) {
+    const surface = `${directory}/${file}`;
+    const text = read(surface);
+    const refs = [...text.matchAll(/^import .*? from ['"]([^'"]+)['"]/gm)].map(m => m[1]);
+    if (file.endsWith('.html')) refs.push(...[...text.matchAll(/(?:src|href)="([^"#]+)"/g)].map(m => m[1]));
+    for (const ref of refs) {
+      if (!ref.startsWith('.') && !file.endsWith('.html')) continue; // npm/node imports handled separately.
+      if (!existsSync(path.resolve(root, directory, ref))) fail(surface, ref, 'missing source import or page asset');
+      else report(surface, ref, 'source import or page asset');
+    }
   }
   // Verify actual CLI help without starting the service or installing dependencies.
   if (help.status !== 0 || !help.stdout.includes('blabbermark')) fail('bin/blabbermark', '--help', 'CLI help failed');
