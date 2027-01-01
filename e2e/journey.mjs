@@ -282,10 +282,11 @@ async function synthetic() {
         [{ editId }, 426],
         [{ editId, acceptProtocol: 2, expectedVersion: agent.version() - 1 }, 409],
       ]) {
-        const response = await reader.evaluate(async (body) => {
-          const r = await fetch('client/accept', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-          return { status: r.status, result: await r.json() };
-        }, body);
+        // Exercise expected HTTP failures outside the page so its console still
+        // catches genuine resource errors during the reader's journey.
+        const request = await reader.request.post(inst.url + '/client/accept', { data: body });
+        const response = { status: request.status(), result: await request.json() };
+        await request.dispose();
         R.check('confirm', `browser acceptance refusal HTTP ${expected} preserves all edits and text`,
           response.status === expected && response.result.ok === false &&
           JSON.stringify({ edits: agent.edits(), text: agent.run(['text', '--accepted', '--raw']).text, version: agent.version() }) === before);
