@@ -6,6 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 NODE="${NODE:-$(command -v node)}"   # set NODE to an absolute node path if node is not on PATH
+if [ "${1:-}" = "--source-check" ]; then exec "$NODE" source-check.mjs; fi
 [ -d node_modules/playwright-core ] || "$(dirname "$NODE")/npm" install --no-audit --no-fund >&2
 # On Debian/Ubuntu hosts without WebKit's system libraries, unpack them (no root); elsewhere use the system's.
 if [ -z "${BLABBERMARK_E2E_LIBROOT:-}" ]; then

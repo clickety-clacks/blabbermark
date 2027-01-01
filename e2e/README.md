@@ -52,3 +52,14 @@ browser acceptance steps (including the optional document journey) explicitly
 answer the dialog. Agent letter-code acceptance stays in the same journey.
 Release checks run the native suite in the isolated Linux runner; writing this
 coverage does not imply that a browser run has passed.
+
+The native operator journey `e2e/run.sh --source-check` needs only Node, Git
+and tar and also runs from a source archive. It commits disposable synthetic
+candidates, checks the actual Check A command, verifies exact commit/tree
+receipts with a different HEAD and dirty checkout, and exercises a broken
+reference. It demonstrates the documented manual rejection of stale or
+mismatched receipts; there is no automatic release gate. Public URL examples
+in these fixture candidates use loopback addresses to avoid network dependence.
+The browser fixture journey above remains a separate release prerequisite.
+The native journey removes its temporary repository even on failure. Run both
+journeys on the isolated release runner; this coverage adds no release action.
