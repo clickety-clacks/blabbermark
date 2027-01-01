@@ -3,7 +3,7 @@
 A markdown document you edit by talking to an agent. The page is just the
 rendered document. Every change the agent makes appears as a markup edit
 (insertion, deletion or replacement) with a short letter code such as `AJ`.
-You accept an edit by clicking or tapping it, or by saying "accept AJ" to the
+You accept an edit by clicking or tapping it and confirming “Are you sure?”, or by saying "accept AJ" to the
 agent, which runs `blabbermark accept AJ`. The page has nowhere to type.
 
 - Page: `http://127.0.0.1:4395/` by default, or wherever you expose it on your
@@ -137,8 +137,10 @@ End-to-end journeys in real browsers, on a private instance of their own:
   same distance. The server sends the offset changes with each update so the
   position maps exactly, and reconnects send the client's last version. The
   page does not rely on browser scroll anchoring (`overflow-anchor: none`).
-- **Click vs. select.** A click or tap accepts the edit under it after a
-  short delay. Nothing is accepted if the pointer moved more than 6 px, a
+- **Click vs. select.** A click or tap asks “Are you sure?” after a
+  short delay. Confirm accepts that edit; cancel or dismiss leaves it pending.
+  If any document change reaches the server between the tap and acceptance,
+  acceptance is refused: review the current edit and tap again. Nothing is accepted if the pointer moved more than 6 px, a
   double-click follows, or text is selected. The reader's selection is restored after
   every re-render, and the server keeps the last selection, so the agent can
   still read it.
@@ -167,7 +169,14 @@ HTTP 400 or 404.
 | `GET /api/status` | | Name, size, version, counts, and `views` (how many pages are open). |
 
 The page itself uses `GET /events`, `POST /client/report` (viewport and
-selection) and `POST /client/accept`.
+selection) and `POST /client/accept`. Browser acceptance requires
+`{cid, editId, acceptProtocol:2, expectedVersion}`; the version is captured at
+the tap. A stale version returns HTTP 409 without accepting anything. Older
+open pages that send only an edit ID receive HTTP 426 without accepting
+anything; they must be manually reloaded to get the confirmation prompt.
+Those old pages do not display the refusal and may briefly style the edit as
+accepting, but it remains pending. Agent acceptance through `/api/accept` and
+letter codes is unchanged. No state migration is needed.
 
 ## CLI quick reference
 

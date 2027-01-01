@@ -388,10 +388,19 @@ export function startServer(opts) {
     }
     if (route === '/client/accept' && req.method === 'POST') {
       const body = await readBody(req);
+      // Old open pages send only an ID and must never silently accept after rollout.
+      if (body.acceptProtocol !== 2) {
+        return json(res, 426, { ok: false, error: 'Reload this page before accepting edits.' });
+      }
+      // Capture at the tap, before the confirmation dialog. Never accept a newer
+      // revision of the edit (or a reused ID after loading another document).
+      if (body.expectedVersion !== doc.version) {
+        return json(res, 409, { ok: false, error: 'The document changed. Review the edit and tap it again.' });
+      }
       const c = clients.get(body.cid);
       const code = doc.acceptById(String(body.editId));
       if (code) { if (c) c.lastActivity = Date.now(); changed(); }
-      return json(res, 200, { ok: !!code, accepted: code });
+      return json(res, 200, { ok: !!code, accepted: code, ...(!code ? { error: 'The edit is no longer pending.' } : {}) });
     }
     return json(res, 404, { ok: false });
   };
