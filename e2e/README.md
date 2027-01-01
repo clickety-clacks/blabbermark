@@ -36,9 +36,19 @@ the same document, edits, codes and highlights live, accepting by click,
 receiving agent scrolls, and "this" reading whichever copy was used last
 (copies do not follow each other's scrolling); replacement,
 deletion and insertion marks with codes; accept from "this", by code, by click
-and by tap; codes staying with their edits; many highlights, list, remove,
+and by tap with explicit native confirmation; on the synthetic phone fixture,
+the open confirmation and cancel leave every edit pending, while confirm accepts
+only the chosen edit and keeps its edited text at the same screen position;
+legacy open-page and stale-version browser requests are refused without changing
+pending edits, accepted text or version; codes staying with their edits; many highlights, list, remove,
 clear; the text being read staying put under large insertions and deletions
 far above, accepts above, a 40-edit burst, edits inside the view and a
 whole-document rewrite; agent scroll to an edit, a line and text, and no
 scrolling on its own; the rewrite of a 30 KB+ document splitting into one
 small edit per change; and phone, Vision Pro-like and small-pane layouts.
+
+The confirmation checks use only the private synthetic instance. All existing
+browser acceptance steps (including the optional document journey) explicitly
+answer the dialog. Agent letter-code acceptance stays in the same journey.
+Release checks run the native suite in the isolated Linux runner; writing this
+coverage does not imply that a browser run has passed.

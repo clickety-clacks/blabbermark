@@ -28,6 +28,27 @@ const DESKTOP = { viewport: { width: 1100, height: 800 } };
 const SURF_PANE = { viewport: { width: 360, height: 420 } };
 const SURF_NARROW = { viewport: { width: 300, height: 520 } };
 
+// Register before the gesture: an unhandled native dialog is auto-dismissed.
+async function confirmMarkup(page, gesture, { accept = true, beforeAnswer = async () => {} } = {}) {
+  const answered = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { page.off('dialog', handle); reject(new Error('Markup confirmation did not appear')); }, 5000);
+    async function handle(dialog) {
+      clearTimeout(timer);
+      try {
+        if (dialog.type() !== 'confirm' || !/Are you sure\?/.test(dialog.message())) {
+          await dialog.dismiss();
+          throw new Error('Expected an Are you sure? confirmation');
+        }
+        await beforeAnswer();
+        if (accept) await dialog.accept(); else await dialog.dismiss();
+        resolve();
+      } catch (error) { await dialog.dismiss().catch(() => {}); reject(error); }
+    }
+    page.once('dialog', handle);
+  });
+  await Promise.all([answered, gesture()]);
+}
+
 // ---------------------------------------------------------- scroll stability
 
 // Apply `act` while the reader reads text near the middle of their screen; the text
@@ -253,6 +274,24 @@ async function synthetic() {
     R.check('one-page', 'the second copy shows the same edits and codes live', JSON.stringify(gMarks.map((m) => m.code)) === JSON.stringify(marks.map((m) => m.code).sort()) && gMarks.every((m) => m.badge.includes(m.code)), gMarks.map((m) => m.code).join(' '));
     await reader.screenshot({ path: path.join(OUT, 'desktop-edits.png') });
 
+    // A legacy open page and a delayed browser request must leave this fixture untouched.
+    {
+      const editId = await reader.locator('#doc .code').first().getAttribute('data-e');
+      const before = JSON.stringify({ edits: agent.edits(), text: agent.run(['text', '--accepted', '--raw']).text, version: agent.version() });
+      for (const [body, expected] of [
+        [{ editId }, 426],
+        [{ editId, acceptProtocol: 2, expectedVersion: agent.version() - 1 }, 409],
+      ]) {
+        const response = await reader.evaluate(async (body) => {
+          const r = await fetch('client/accept', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+          return { status: r.status, result: await r.json() };
+        }, body);
+        R.check('confirm', `browser acceptance refusal HTTP ${expected} preserves all edits and text`,
+          response.status === expected && response.result.ok === false &&
+          JSON.stringify({ edits: agent.edits(), text: agent.run(['text', '--accepted', '--raw']).text, version: agent.version() }) === before);
+      }
+    }
+
     // 9: accept from "this" output alone.
     await settleReport(reader);
     t = agent.this();
@@ -287,7 +326,7 @@ async function synthetic() {
     await scrollToFraction(reader, 0.0);
     const clickCode = repCode;
     const ver0 = agent.version();
-    await reader.click(`#doc .ins[data-e="${domCodes[clickCode]}"]`);
+    await confirmMarkup(reader, () => reader.click(`#doc .ins[data-e="${domCodes[clickCode]}"]`));
     await waitVersion(reader, ver0 + 1);
     R.check(3, `clicking an edit accepts it (${clickCode})`, !agent.edits().some((e) => e.code === clickCode) && agent.run(['text', '--accepted', '--raw']).text.includes('REPLACED WORDING HERE'));
 
@@ -297,7 +336,7 @@ async function synthetic() {
       const anyId = await other.evaluate((c) => document.querySelector(`#doc .code[data-code="${c}"]`).dataset.e, anyCode);
       await other.locator(`#doc [data-e="${anyId}"]`).first().scrollIntoViewIfNeeded();
       const v0 = agent.version();
-      await other.click(`#doc .code[data-e="${anyId}"]`);
+      await confirmMarkup(other, () => other.click(`#doc .code[data-e="${anyId}"]`));
       await waitVersion(other, v0 + 1).catch(() => {});
       await waitVersion(reader, v0 + 1).catch(() => {});
       const goneInReader = await reader.evaluate((id) => !document.querySelector(`#doc [data-e="${id}"]`), anyId);
@@ -397,7 +436,7 @@ async function synthetic() {
       const id = await reader.evaluate((c) => document.querySelector(`#doc .code[data-code="${c}"]`).dataset.e, inView[inView.length - 1].code);
       await stable(4, reader, agent, `click-accept inside the viewport (${inView[inView.length - 1].code})`, async () => {
         const v0 = agent.version();
-        await reader.locator(`#doc [data-e="${id}"]`).first().click();
+        await confirmMarkup(reader, () => reader.locator(`#doc [data-e="${id}"]`).first().click());
         await reader.waitForFunction((v) => window.__blabbermark.version > v, v0);
         return null;
       }, { frac: 0.15, inViewOnly: true });
@@ -514,23 +553,52 @@ async function deviceChecks(inst, agent) {
     await page.screenshot({ path: path.join(OUT, `shape-${opts.viewport.width}x${opts.viewport.height}-${engine}.png`) });
 
     if (opts.hasTouch) {
-      // 3: tap accepts on a touch profile.
+      // 3: touch acceptance requires an explicit confirmation.
       await scrollToFraction(page, 0.3);
       await settleReport(page);
       const tt = agent.this();
-      const e = tt.editsInView[0];
+      const e = tt.editsInView.find((x) => x.kind !== 'deletion') || tt.editsInView[0];
       if (!e) { R.check(3, 'tap: an edit is in view', false); }
       else {
         const id = await page.evaluate((c) => document.querySelector(`#doc .code[data-code="${c}"]`).dataset.e, e.code);
+        await page.locator(`#doc [data-e="${id}"]`).first().scrollIntoViewIfNeeded();
+        await sleep(150);
+        const editSnippet = await page.locator(`#doc .ins[data-e="${id}"]`).first().textContent().catch(() => '');
+        const editBefore = editSnippet ? await topOf(page, editSnippet.slice(0, 24)) : null;
         const v0 = agent.version();
         const reading = await pickReading(page, 0.1);
         const b0 = await topOf(page, reading.snip);
-        await page.locator(`#doc [data-e="${id}"]`).first().tap();
+        const pending = agent.edits();
+        const accepted = agent.run(['text', '--accepted', '--raw']).text;
+        const proposed = agent.text();
+        const unchanged = () => agent.version() === v0 &&
+          JSON.stringify(agent.edits()) === JSON.stringify(pending) &&
+          agent.run(['text', '--accepted', '--raw']).text === accepted;
+        await confirmMarkup(page, () => page.locator(`#doc [data-e="${id}"]`).first().tap(), {
+          accept: false,
+          beforeAnswer: async () => R.check('confirm', 'phone: markup stays pending while confirmation is open', unchanged()),
+        });
+        await sleep(350);
+        const cancelledAnchor = await topOf(page, reading.snip);
+        R.check('confirm', 'phone: cancel leaves every pending edit, accepted text and version unchanged', unchanged());
+        R.check(4, 'phone: cancel keeps reading text at its screen position', cancelledAnchor.found && Math.abs(cancelledAnchor.top - b0.top) <= 2);
+        await confirmMarkup(page, () => page.locator(`#doc [data-e="${id}"]`).first().tap());
         await page.waitForFunction((v) => window.__blabbermark.version > v, v0, { timeout: 5000 }).catch(() => {});
         await sleep(150);
         const b1 = await topOf(page, reading.snip);
         R.check(3, `tap accepts an edit on the touch profile (${e.code})`, !agent.edits().some((x) => x.code === e.code), label);
         R.check(4, `phone: tap-accept keeps the reading text in view`, b1.found && b1.inView, `dy=${(b1.top - b0.top).toFixed(1)}px`);
+        const remaining = agent.edits();
+        R.check('confirm', 'phone: confirmation accepts exactly the chosen edit; other codes and edits stay unchanged',
+          remaining.length === pending.length - 1 &&
+          JSON.stringify(remaining) === JSON.stringify(pending.filter((x) => x.code !== e.code)) &&
+          agent.text() === proposed && agent.version() === v0 + 1);
+        const editAfter = editSnippet ? await topOf(page, editSnippet.slice(0, 24)) : null;
+        R.check('confirm', 'phone: confirmed markup is gone and its edited text stays at its screen position',
+          await page.locator(`#doc [data-e="${id}"]`).count() === 0 &&
+          editBefore?.found && editAfter?.found && editAfter.inView &&
+          Math.abs(editAfter.top - editBefore.top) <= 2);
+
         // scroll stability on the phone for an insertion far above
         await stable(4, page, agent, 'phone: large insertion far above', async () => lastVersion(agent.run(['insert', '--after-line', '3', '--text', Array.from({ length: 30 }, (_, i) => `- phone bullet ${i}`).join('\n')])));
       }
@@ -590,7 +658,7 @@ async function realDocument(file) {
     report.codesKept = Object.entries(after).every(([c, v]) => before[c] === v);
     const inView = agent.this().editsInView;
     const id = await reader.evaluate((c) => document.querySelector(`#doc .code[data-code="${c}"]`).dataset.e, inView[0].code);
-    await reader.locator(`#doc [data-e="${id}"]`).first().click();
+    await confirmMarkup(reader, () => reader.locator(`#doc [data-e="${id}"]`).first().click());
     await sleep(900);
     report.clickAccept = !agent.edits().some((e) => e.code === inView[0].code);
     const lines = agent.text().split('\n').length;
