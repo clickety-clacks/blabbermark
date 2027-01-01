@@ -4,10 +4,28 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
+// SHA-256 of lowercase host tokens, maintained with the release reference inventory.
+// Keep plaintext inventory and matched tokens out of source and receipts.
+const privateHostDigests = new Set([
+  "2c8c4f00dee0bb25cb5cda2ef243456e7fa9a11dbb37a24b159d3c35177a0393",
+  "34831eccb70007e3ed06bb8ba0e2c80e661c440d09fb6513c96cd1fdeb5c57cc",
+  "425f582e5c8a6b5a980f2cfe36b5f057b8052c7ba70ff2c9802c8f5ccf2178af",
+  "833dc869548f1c4cf789a9fed733def2aae92697070cb31066b883ea6f91d4aa",
+  "8b3d8d8d557b66d3a2524117171e1ad4cb6affb18b29f5ef2196755736d649ef",
+  "b6ff9914366deb5d4d4a43d7d44c85ec462977d28600694816168ff707ade897",
+  "c0d93ea09e20eb4c5ca5b8f26dead01bd67c5599fadc8ceb44ba7e24d48722fc",
+  "c6c2307ac025abfed680cb646bc38ca3c3d6e02662a0f2faa143dcff22268a49",
+  "c9bc5884fe86a6255d97633cb65e61d4a73f7eca69206fdfdc692d5bc6c6ec67",
+  "d2f447346a412ee95872a46a3e2fa1348d08af52ff6ab3edd4dc48ed30c8660a",
+  "e5f3fb38acf855bcada5710aad0bb6ef29e18a4a71e646df138d4e0fa88c66c2",
+  "fe05771a3d1c86c1f2849cb099d8f5377f65e461ba999dbacf8337cdd501743e"
+]);
+
 if (args[0] === '--help') {
   console.log('Usage: node scripts/check-a.mjs --commit COMMIT\nPrints a JSON receipt; exit 0 passes references, exit 1 fails. Exports only committed bytes to a disposable directory. Does not install, test, deploy or release.');
   process.exit(0);
@@ -31,7 +49,7 @@ if (args[0] !== '--verify-export') {
     });
     let verification;
     try { verification = JSON.parse(result.stdout); }
-    catch { throw Error(`Candidate verifier did not produce JSON: ${result.stderr || result.error || result.stdout}`); }
+    catch { throw Error(`Candidate verifier did not produce JSON (exit ${result.status ?? 'unavailable'}, signal ${result.signal ?? 'none'}). Child output omitted.`); }
     const ok = result.status === 0 && verification.ok === true;
     console.log(JSON.stringify({ check: 'A', commit, tree, ok, verification }, null, 2));
     process.exitCode = ok ? 0 : 1;
@@ -41,8 +59,10 @@ if (args[0] !== '--verify-export') {
   } finally { if (scratch) rmSync(scratch, { recursive: true, force: true }); }
 } else {
   const errors = [], references = [];
-  const report = (surface, reference, kind) => references.push({ surface, reference, kind });
-  const fail = (surface, reference, reason) => errors.push({ surface, reference, reason });
+  const redact = value => value.replace(/[A-Za-z0-9_-]+/g, token =>
+    privateHostDigests.has(createHash('sha256').update(token.toLowerCase()).digest('hex')) ? '[redacted]' : token);
+  const report = (surface, reference, kind) => references.push({ surface: redact(surface), reference: redact(reference), kind });
+  const fail = (surface, reference, reason) => errors.push({ surface: redact(surface), reference: redact(reference), reason: redact(reason) });
   // These are shipped customer surfaces, not a recursive scan of tests or state.
   const surfaces = ['README.md', 'skills/blabbermark/SKILL.md', 'bin/blabbermark', 'deploy/blabbermark-cli.sh', 'deploy/blabbermark.service'];
   const required = [...surfaces, 'LICENSE', 'package.json', 'package-lock.json', 'src/server.mjs', 'public/index.html', 'public/app.js', 'public/app.css', 'scripts/check-a.mjs'];
@@ -87,6 +107,11 @@ if (args[0] !== '--verify-export') {
   const help = spawnSync(process.execPath, ['bin/blabbermark', '--help'], { cwd: root, encoding: 'utf8' });
   for (const surface of surfaces) {
     const text = surface === 'bin/blabbermark' ? help.stdout || '' : read(surface);
+    for (const token of text.match(/[A-Za-z0-9_-]+/g) || []) {
+      if (privateHostDigests.has(createHash('sha256').update(token.toLowerCase()).digest('hex'))) {
+        fail(surface, '[redacted]', 'protected host inventory match');
+      }
+    }
     // Markdown local links, including heading fragments, resolve relative to the source.
     for (const m of text.matchAll(/\[[^\]]*\]\(([^\s)]+)\)/g)) {
       const target = m[1];
