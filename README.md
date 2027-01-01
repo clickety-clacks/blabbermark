@@ -282,7 +282,11 @@ bracket host placeholders are supplied by the installer. A placeholder in a
 path never exempts a named host from classification. Internal single-label
 hosts, private/shared/link-local addresses, and private hostname suffixes are
 rejected before a request; redirects are classified before following them.
-Scheme-less private hostnames and personal absolute paths are rejected too. Installation paths
+Scheme-less private hostnames and personal absolute paths are rejected too.
+Whole bare host tokens also match a maintained digest-only inventory, ignoring
+case; ordinary substrings do not match. Inventory findings redact the token.
+The existing release inventory remains manually maintained; changing it requires
+updating the digest set in the checker and reviewing the selected candidate. Installation paths
 under the user's home, system executable paths, document input files and
 synthetic output paths are examples/templates, not required local files.
 References containing private network topology, personal absolute paths or
