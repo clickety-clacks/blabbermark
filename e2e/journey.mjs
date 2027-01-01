@@ -342,13 +342,34 @@ async function synthetic() {
       const target = reader.locator(`#doc .ins[data-e="${domCodes[repCode]}"]`);
       const before = JSON.stringify(agent.edits());
       const acceptedBefore = agent.run(['text', '--accepted', '--raw']).text;
-      await confirmMarkup(reader, () => target.click(), {
-        beforeAnswer: async () => {
-          const change = agent.run(['highlight', 'add', '--find', 'REPLACED WORDING HERE']);
-          await waitVersion(reader, change.version);
-        },
-      });
-      await reader.locator('#feedback:not([hidden])').waitFor({ state: 'visible' });
+      const acceptUrl = new URL('client/accept', inst.url + '/').href;
+      const expectedConsole = (m) => m.type() === 'error' && m.location().url === acceptUrl &&
+        /^Failed to load resource: the server responded with a status of 409(?: \(Conflict\))?$/.test(m.text());
+      const expectedErrors = [];
+      // openPage's collector runs first. Preserve the exact index so an identical
+      // message from another resource or another phase cannot be removed.
+      const collectExpected = (m) => {
+        if (expectedConsole(m)) expectedErrors.push({ index: reader.__errors.length - 1, text: m.text() });
+      };
+      reader.on('console', collectExpected);
+      try {
+        const response = reader.waitForResponse((r) => r.url() === acceptUrl &&
+          r.request().method() === 'POST' && r.status() === 409);
+        const consoleError = reader.waitForEvent('console', { predicate: expectedConsole, timeout: 5000 });
+        await Promise.all([response, consoleError, confirmMarkup(reader, () => target.click(), {
+          beforeAnswer: async () => {
+            const change = agent.run(['highlight', 'add', '--find', 'REPLACED WORDING HERE']);
+            await waitVersion(reader, change.version);
+          },
+        })]);
+        await reader.locator('#feedback:not([hidden])').waitFor({ state: 'visible' });
+      } finally {
+        reader.off('console', collectExpected);
+      }
+      const expected = expectedErrors[0];
+      const oneExpectedError = expectedErrors.length === 1 && reader.__errors[expected.index] === expected.text;
+      R.check('confirm', 'stale acceptance produces exactly one expected /client/accept 409 console error', oneExpectedError);
+      if (oneExpectedError) reader.__errors.splice(expected.index, 1);
       const pending = JSON.stringify(agent.edits());
       const accepted = agent.run(['text', '--accepted', '--raw']).text;
       const v = agent.version();
