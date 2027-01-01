@@ -47,7 +47,7 @@ try {
     const result = spawnSync(process.execPath, ['scripts/check-a.mjs', '--commit', revision], { cwd: repo, encoding: 'utf8' });
     assert.ifError(result.error);
     assert.equal(result.signal, null);
-    return { status: result.status, receipt: JSON.parse(result.stdout) };
+    return { status: result.status, receipt: JSON.parse(result.stdout), stdout: result.stdout, stderr: result.stderr };
   };
   // These are the README's manual receipt criteria, not a deployment command.
   const reusable = (result, candidate) => result.status === 0 && result.receipt.ok === true &&
@@ -107,6 +107,37 @@ try {
   assert.ok(overlap.receipt.verification.errors.some(e => e.reference === 'http://[redacted]/guide'));
   assert.ok(!JSON.stringify(overlap.receipt).includes('E2E_UNEXPECTED_FETCH'));
   console.log('PASS synthetic whole tokens on all covered surfaces, case/punctuation, compound acceptance and redacted diagnostics');
+  git('reset', '--hard', good);
+
+  // Run the normal outer checker against committed children that cannot return
+  // JSON. Child output is untrusted even when the child exits successfully.
+  const normalChecker = readFileSync(checker, 'utf8');
+  const stdoutMarker = 'SYNTHETIC_CHILD_STDOUT_MARKER';
+  const stderrMarker = 'SYNTHETIC_CHILD_STDERR_MARKER';
+  for (const [finish, exit, signal] of [
+    ['process.exit(0);', 0, 'none'],
+    ['process.exit(7);', 7, 'none'],
+    ["process.kill(process.pid, 'SIGTERM');", 'unavailable', 'SIGTERM'],
+  ]) {
+    git('reset', '--hard', good);
+    writeFileSync(checker, `process.stdout.write(${JSON.stringify(stdoutMarker)});\n` +
+      `process.stderr.write(${JSON.stringify(stderrMarker)});\n${finish}\n`);
+    const crashed = commit('Synthetic invalid child verifier');
+    // The selected commit supplies the child; the operator still invokes the
+    // genuine outer checker from the checkout, not the synthetic child script.
+    writeFileSync(checker, normalChecker);
+    const result = check(crashed);
+    for (const marker of [stdoutMarker, stderrMarker]) {
+      assert.equal((result.stdout + result.stderr).includes(marker), false,
+        'outer checker must not emit child markers on either stream');
+    }
+    assert.equal(result.status, 1);
+    assert.deepEqual(result.receipt, { check: 'A', ok: false,
+      error: `Candidate verifier did not produce JSON (exit ${exit}, signal ${signal}). Child output omitted.` });
+    assert.equal(result.stderr, '');
+    assert.equal(reusable(result, crashed), false);
+  }
+  console.log('PASS malformed child JSON and failed/signaled children omit both output streams and fail closed');
   git('reset', '--hard', good);
 
   const readme = path.join(repo, 'README.md');
