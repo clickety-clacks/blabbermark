@@ -49,7 +49,7 @@ if (args[0] !== '--verify-export') {
     });
     let verification;
     try { verification = JSON.parse(result.stdout); }
-    catch { throw Error(`Candidate verifier did not produce JSON: ${result.stderr || result.error || result.stdout}`); }
+    catch { throw Error(`Candidate verifier did not produce JSON (exit ${result.status ?? 'unavailable'}, signal ${result.signal ?? 'none'}). Child output omitted.`); }
     const ok = result.status === 0 && verification.ok === true;
     console.log(JSON.stringify({ check: 'A', commit, tree, ok, verification }, null, 2));
     process.exitCode = ok ? 0 : 1;
